@@ -4,9 +4,16 @@ on:
   push:
   workflow_dispatch:
 
+# A newer push to a branch replaces its run in progress. On main every push finishes: each
+# one is a release.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build:
     runs-on: macos-15
+    timeout-minutes: 30
     permissions:
       contents: write # to publish the release from main
     steps:
@@ -36,7 +43,12 @@ jobs:
           N="$(git rev-list --count HEAD)"
           V="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
           { cat .github/release-notes.md; echo; echo "Built from $(git rev-parse --short HEAD)."; } > build/release-notes.md
-          gh release create "build-$N" build/Musicfy.zip \
-            --title "Musicfy $V (build $N)" \
-            --notes-file build/release-notes.md \
-            --target "$GITHUB_SHA" --latest
+          # Running the job again for the same commit replaces that release's zip.
+          if gh release view "build-$N" >/dev/null 2>&1; then
+            gh release upload "build-$N" build/Musicfy.zip --clobber
+          else
+            gh release create "build-$N" build/Musicfy.zip \
+              --title "Musicfy $V (build $N)" \
+              --notes-file build/release-notes.md \
+              --target "$GITHUB_SHA" --latest
+          fi

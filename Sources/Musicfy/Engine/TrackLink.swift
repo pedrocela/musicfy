@@ -23,7 +23,7 @@ enum TrackLink {
                 Catalog.countryItem,
             ]
             guard let url = components.url,
-                  let (data, _) = try? await URLSession.shared.data(from: url),
+                  let (data, _) = try? await Catalog.session.data(from: url),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let results = json["results"] as? [[String: Any]]
             else { return nil }
@@ -48,7 +48,7 @@ enum TrackLink {
                 Catalog.countryItem,
             ]
             guard let url = components.url,
-                  let (data, _) = try? await URLSession.shared.data(from: url),
+                  let (data, _) = try? await Catalog.session.data(from: url),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else { return [] }
             return json["results"] as? [[String: Any]] ?? []
@@ -73,6 +73,14 @@ enum Catalog {
     /// versions aren't always the ones this Mac's Music has.
     static var country: String { Locale.current.region?.identifier ?? "US" }
     static var countryItem: URLQueryItem { URLQueryItem(name: "country", value: country) }
+
+    /// For link lookups: gives up after 10 s, so Copy Song Link answers (or beeps) soon
+    /// on a bad connection instead of after URLSession's default minute.
+    static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 10
+        return URLSession(configuration: config)
+    }()
 
     /// The same name, give or take case, accents, punctuation and a suffix
     /// ("Heroes" and "Heroes - 2017 Remaster"; "Beyoncé" and "beyonce").

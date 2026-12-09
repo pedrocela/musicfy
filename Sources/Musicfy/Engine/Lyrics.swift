@@ -45,10 +45,19 @@ struct Lyrics: Equatable {
                 }
                 rest = rest[rest.index(after: close)...]
             }
-            let text = rest.trimmingCharacters(in: .whitespaces)
+            let text = stripWordTimes(rest).trimmingCharacters(in: .whitespaces)
             for time in times { result.append(Line(time: time, text: text)) }
         }
         return result.sorted { $0.time < $1.time }
+    }
+
+    /// Enhanced LRC times each word inside the line ("<00:12.50>word"): those tags come out,
+    /// so the line reads as plain text.
+    static func stripWordTimes(_ text: Substring) -> String {
+        guard text.contains("<") else { return String(text) }
+        return text
+            .replacingOccurrences(of: "<\\d{1,3}:\\d{1,2}(?:[.:]\\d{1,3})?>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: " {2,}", with: " ", options: .regularExpression)
     }
 }
 
@@ -90,12 +99,18 @@ final class LyricsLoader {
             return hit.map(Lookup.found) ?? .missing
         }
         lock.unlock()
+        // Nothing to ask for (a stream that hasn't named its song yet).
+        guard !state.title.trimmingCharacters(in: .whitespaces).isEmpty else { return .missing }
 
         var failed = false
         let exactMatch = await exact(state)
         var result = exactMatch.lookup
         if case .failed = result { failed = true }
-        if case .found = result {
+        if case .found(let gotten) = result, !gotten.isSynced, !gotten.instrumental {
+            // The exact entry only has plain text: another entry for the same recording
+            // may be timed, and timed lyrics are what the player follows.
+            if let timed = await closest(state) { result = .found(timed.lyrics) }
+        } else if case .found = result {
             // LRCLIB's exact match tolerates a couple of seconds, so it may be timed for
             // another master of the song (a remaster with a longer intro): the lyrics then
             // run early or late by the difference. A search result whose duration matches
@@ -125,8 +140,9 @@ final class LyricsLoader {
             lyrics = nil // LRCLIB really has nothing for it
         }
         lock.lock()
+        // Full: start over, keeping the one just found.
+        if cache.count >= 200 { cache.removeAll() }
         cache[key] = lyrics
-        if cache.count > 200 { cache.removeAll() }
         lock.unlock()
         return lyrics.map(Lookup.found) ?? .missing
     }
@@ -195,15 +211,16 @@ final class LyricsLoader {
         return .found(found)
     }
 
-    /// The body of a 200, empty `Data` for a 404 (LRCLIB's "not found"), `nil` for anything
-    /// else: no network, a timeout, a server error.
+    /// The body of a 200, empty `Data` for a 404 (LRCLIB's "not found") or a 400 (it can't
+    /// look this song up: no artist, no duration; asking again gives the same), `nil` for
+    /// anything else: no network, a timeout, a server error.
     private func get(_ url: URL?) async -> Data? {
         guard let url else { return nil }
         do {
             let (data, response) = try await session.data(from: url)
             switch (response as? HTTPURLResponse)?.statusCode {
             case 200: return data
-            case 404: return Data()
+            case 400, 404: return Data()
             case let status:
                 Log.network.error("LRCLIB answered \(status ?? 0, privacy: .public)")
                 return nil
