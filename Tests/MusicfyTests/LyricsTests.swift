@@ -13,6 +13,12 @@ final class LyricsTests: XCTestCase {
         XCTAssertEqual(lines.map(\.time), [1, 12.5, 60, 120])
     }
 
+    func testDropsWordTimesFromEnhancedLRC() {
+        let lines = Lyrics.parseLRC("[00:12.00]<00:12.00>Some <00:12.80>words <00:13.40>here\n[00:20.00]1 < 2 > 0")
+        XCTAssertEqual(lines.map(\.text), ["Some words here", "1 < 2 > 0"])
+        XCTAssertEqual(lines.map(\.time), [12, 20])
+    }
+
     func testIgnoresMetadataAndPlainText() {
         XCTAssertTrue(Lyrics.parseLRC("[ti:Title]\n[length:03:20]\nno time here").isEmpty)
     }

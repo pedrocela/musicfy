@@ -40,6 +40,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var pointerOver = false
     /// Fading out to hide: the resting opacity must not bring it back meanwhile.
     private var leaving = false
+    /// Bumped by every show and hide: a fade-out that was overtaken by a newer show (or
+    /// another hide) must not order the window out when it ends.
+    private var visibilityGeneration = 0
     /// Hid itself; comes back when something plays.
     private var autoHidden = false
     /// Out of the way of a full-screen video or app; back when it leaves full screen.
@@ -73,7 +76,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var hideHotKey: HotKey?
     private var grip: ResizeGripView!
 
-    var isPanelVisible: Bool { panel?.isShown ?? false }
+    /// Showing, and not on its way out.
+    var isPanelVisible: Bool { (panel?.isShown ?? false) && !leaving }
     private var transitioning: Bool { panelModel.morph != nil }
 
     // MARK: - Launch
@@ -1222,7 +1226,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func showPanel() {
         autoHidden = false
-        guard !panel.isShown else { return }
+        // Still fading out counts as hidden: without this, a show that arrives during the
+        // fade is dropped and the player ends up invisible.
+        guard !panel.isShown || leaving else { return }
         let verdict = fullScreenVerdict()
         pollFullScreen(verdict.app != nil)
         if verdict.stepAside {
@@ -1230,9 +1236,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             hiddenForApp = verdict.app?.processIdentifier
             return
         }
-        placePanel(for: panelModel.mode)
+        visibilityGeneration += 1
+        // Caught mid-fade, it comes back up from wherever the opacity is, in place.
+        if !panel.isShown {
+            placePanel(for: panelModel.mode)
+            panel.alphaValue = 0
+        }
         leaving = false
-        panel.alphaValue = 0
         panel.orderFrontRegardless()
         fade(to: restingAlpha, duration: 0.25)
         player.panelVisible = true
@@ -1247,11 +1257,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         guard panel.isShown else { return }
         leaving = true
+        visibilityGeneration += 1
+        let generation = visibilityGeneration
         panelModel.isHovering = false
         panelModel.islandExpanded = false
         panelModel.volumeOpen = false
         fade(to: 0, duration: 0.2) { [weak self] in
-            guard let self else { return }
+            guard let self, self.leaving, self.visibilityGeneration == generation else { return }
             self.panel.orderOut(nil)
             self.player.panelVisible = false
         }
@@ -1300,11 +1312,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             hiddenForFullScreen = true
             hiddenForApp = verdict.app?.processIdentifier
             leaving = true
+            visibilityGeneration += 1
+            let generation = visibilityGeneration
             panelModel.isHovering = false
             panelModel.islandExpanded = false
             panelModel.volumeOpen = false
             fade(to: 0, duration: 0.15) { [weak self] in
-                guard let self, self.hiddenForFullScreen else { return }
+                guard let self, self.leaving, self.visibilityGeneration == generation, self.hiddenForFullScreen else { return }
                 self.panel.orderOut(nil)
                 self.player.panelVisible = false
             }

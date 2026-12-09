@@ -23,6 +23,12 @@ final class ArtworkLoader {
         return URLSession(configuration: config)
     }()
 
+    /// Catalog searches under way, by what they ask for. Up Next shows many songs of the
+    /// same album at once: they share one request instead of each sending its own (Apple
+    /// limits how many searches a minute it answers). Guarded by `lock`.
+    private var searches: [String: Task<NSImage?, Never>] = [:]
+    private let lock = NSLock()
+
     init() {
         cache.countLimit = 60
         cache.totalCostLimit = 96 << 20 // bytes of decoded bitmap
@@ -45,6 +51,21 @@ final class ArtworkLoader {
     func searchCatalog(artist: String, album: String, title: String, maxPixels: Int = ArtworkLoader.fullSize) async -> NSImage? {
         let term = [artist, album.isEmpty ? title : album].filter { !$0.isEmpty }.joined(separator: " ")
         guard !term.isEmpty else { return nil }
+        let id = "\(term)|\(album.isEmpty)|\(maxPixels)"
+        let search: Task<NSImage?, Never> = lock.withLock {
+            if let running = searches[id] { return running }
+            let fresh = Task<NSImage?, Never> {
+                let image = await self.fetchCatalog(term: term, artist: artist, album: album, maxPixels: maxPixels)
+                self.lock.withLock { self.searches[id] = nil }
+                return image
+            }
+            searches[id] = fresh
+            return fresh
+        }
+        return await search.value
+    }
+
+    private func fetchCatalog(term: String, artist: String, album: String, maxPixels: Int) async -> NSImage? {
         var components = URLComponents(string: "https://itunes.apple.com/search")!
         components.queryItems = [
             URLQueryItem(name: "term", value: term),
